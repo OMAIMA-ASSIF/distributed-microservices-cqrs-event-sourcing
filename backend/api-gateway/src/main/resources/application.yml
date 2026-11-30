@@ -1,0 +1,75 @@
+server:
+  port: 8080
+spring:
+  application:
+    name: api-gateway
+  config:
+    import: "optional:configserver:${CONFIG_SERVER_URL:http://localhost:8888}"
+  cloud:
+    gateway:
+      globalcors:
+        add-to-simple-url-handler-mapping: true
+        cors-configurations:
+          '[/**]':
+            allowedOrigins: ["http://localhost:4200"]
+            allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+            allowedHeaders: ["*"]
+            allowCredentials: true
+      routes:
+        - id: customer-command
+          uri: lb://CUSTOMER-COMMAND-SERVICE
+          predicates:
+            - Path=/api/customers,/api/customers/**
+            - Method=POST,PUT
+        - id: customer-query
+          uri: lb://CUSTOMER-QUERY-SERVICE
+          predicates:
+            - Path=/api/customers,/api/customers/**
+            - Method=GET
+        - id: category-command
+          uri: lb://INVENTORY-COMMAND-SERVICE
+          predicates:
+            - Path=/api/categories,/api/categories/**
+            - Method=POST
+        - id: category-query
+          uri: lb://INVENTORY-QUERY-SERVICE
+          predicates:
+            - Path=/api/categories,/api/categories/**
+            - Method=GET
+        - id: product-command
+          uri: lb://INVENTORY-COMMAND-SERVICE
+          predicates:
+            - Path=/api/products,/api/products/**
+            - Method=POST,PATCH
+        - id: product-query
+          uri: lb://INVENTORY-QUERY-SERVICE
+          predicates:
+            - Path=/api/products,/api/products/**
+            - Method=GET
+        - id: order-command
+          uri: lb://ORDER-COMMAND-SERVICE
+          predicates:
+            - Path=/api/orders,/api/orders/**
+            - Method=POST
+        - id: order-query
+          uri: lb://ORDER-QUERY-SERVICE
+          predicates:
+            - Path=/api/orders,/api/orders/**
+            - Method=GET
+        - id: analytics
+          uri: lb://ANALYTICS-SERVICE
+          predicates:
+            - Path=/api/analytics,/api/analytics/**
+            - Method=GET
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/orders-realm}
+          jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://localhost:8180/realms/orders-realm/protocol/openid-connect/certs}
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+management:
+  endpoints.web.exposure.include: health,info,gateway
