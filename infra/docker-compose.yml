@@ -1,203 +1,69 @@
-name: order-management-platform
 services:
-  mysql:
-    image: mysql:8.4
-    container_name: omp-mysql
-    restart: unless-stopped
+  # --- Axon Server (Event Store & Message Routing) ---
+  axon-server:
+    image: axoniq/axonserver:2025.2.7
+    hostname: axon-server
+    ports:
+      - "8024:8024" # Console HTTP
+      - "8124:8124" # Port gRPC pour les clients Axon
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_dev_password}
+      - AXONIQ_AXONSERVER_HOSTNAME=axon-server
+      - AXONIQ_AXONSERVER_DEVMODE_ENABLED=true
+    volumes:
+      - axon_data:/axonserver/data
+
+  # --- Kafka & Zookeeper (Broker d'événements) ---
+  zookeeper:
+    image: confluentinc/cp-zookeeper:latest
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+  kafka:
+    image: confluentinc/cp-kafka:latest
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+  # --- MySQL (Bases de données par service) ---
+  mysql:
+    image: mysql:8.0
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root
       MYSQL_DATABASE: customer_db
-      MYSQL_USER: ${MYSQL_USER:-orders_app}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-orders_dev_password}
-    ports: ["3306:3306"]
+      # D'autres bases seront créées par les services ou via des scripts d'init
     volumes:
       - mysql_data:/var/lib/mysql
-      - ./mysql/init:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
 
-  axonserver:
-    image: axoniq/axonserver:2025.2.14
-    container_name: omp-axonserver
-    restart: unless-stopped
-    ports: ["8024:8024", "8124:8124"]
-    volumes: ["axon_data:/axonserver/data", "axon_events:/axonserver/events", "axon_log:/axonserver/log"]
-    environment:
-      AXONIQ_AXONSERVER_NAME: omp-axonserver
-      AXONIQ_AXONSERVER_HOSTNAME: axonserver
-      AXONIQ_AXONSERVER_AUTOCLUSTER_FIRST: axonserver
-      AXONIQ_AXONSERVER_AUTOCLUSTER_CONTEXTS: default
-
-  kafka:
-    image: apache/kafka:4.1.2
-    container_name: omp-kafka
-    restart: unless-stopped
-    ports: ["29092:29092"]
-    environment:
-      KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:29092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
-      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
-    volumes: ["kafka_data:/var/lib/kafka/data"]
-
+  # --- Keycloak (Serveur d'authentification OAuth2/OIDC) ---
   keycloak:
-    image: quay.io/keycloak/keycloak:26.4.0
-    container_name: omp-keycloak
-    command: ["start-dev", "--import-realm"]
-    restart: unless-stopped
+    image: quay.io/keycloak/keycloak:26.2.0
+    command: start-dev
+    ports:
+      - "8080:8080"
     environment:
-      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin_dev_password}
-      KC_HTTP_ENABLED: "true"
-      KC_HOSTNAME: http://localhost:8180
-    ports: ["8180:8080"]
-    volumes: ["./keycloak/orders-realm.json:/opt/keycloak/data/import/orders-realm.json:ro"]
-
-  config-server:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: config-server }
-    environment: { SPRING_PROFILES_ACTIVE: native }
-    ports: ["8888:8888"]
-
-  discovery-server:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: discovery-server }
-    depends_on: [config-server]
-    ports: ["8761:8761"]
-
-  customer-command-service:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: customer-command-service }
-    environment: &common_env
-      AXON_SERVERS: axonserver:8124
-      CONFIG_SERVER_URL: http://config-server:8888
-      EUREKA_URL: http://discovery-server:8761/eureka/
-    depends_on: [axonserver, config-server, discovery-server]
-    expose: ["8081"]
-
-  customer-query-service:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: customer-query-service }
-    environment:
-      <<: *common_env
-      DB_HOST: mysql
-      MYSQL_USER: ${MYSQL_USER:-orders_app}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-orders_dev_password}
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_DB: postgres # Keycloak utilise sa propre base de données
+      KC_DB_URL: jdbc:postgresql://keycloak-db:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak
     depends_on:
-      mysql: { condition: service_healthy }
-      axonserver: { condition: service_started }
-      discovery-server: { condition: service_started }
-    expose: ["8082"]
-
-  inventory-command-service:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: inventory-command-service }
-    environment: *common_env
-    depends_on: [axonserver, discovery-server]
-    expose: ["8083"]
-
-  inventory-query-service:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: inventory-query-service }
+      - keycloak-db
+  keycloak-db:
+    image: postgres:15
     environment:
-      <<: *common_env
-      DB_HOST: mysql
-      MYSQL_USER: ${MYSQL_USER:-orders_app}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-orders_dev_password}
-    depends_on:
-      mysql: { condition: service_healthy }
-      axonserver: { condition: service_started }
-      discovery-server: { condition: service_started }
-    expose: ["8084"]
-
-  order-command-service:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: order-command-service }
-    environment:
-      <<: *common_env
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-    depends_on: [axonserver, kafka, discovery-server]
-    expose: ["8085"]
-
-  order-query-service:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: order-query-service }
-    environment:
-      <<: *common_env
-      DB_HOST: mysql
-      MYSQL_USER: ${MYSQL_USER:-orders_app}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-orders_dev_password}
-    depends_on:
-      mysql: { condition: service_healthy }
-      axonserver: { condition: service_started }
-      discovery-server: { condition: service_started }
-    expose: ["8086"]
-
-  analytics-service:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: analytics-service }
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      CONFIG_SERVER_URL: http://config-server:8888
-      EUREKA_URL: http://discovery-server:8761/eureka/
-    depends_on: [kafka, discovery-server]
-    expose: ["8087"]
-
-  api-gateway:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      args: { APP_MODULE: api-gateway }
-    environment:
-      CONFIG_SERVER_URL: http://config-server:8888
-      EUREKA_URL: http://discovery-server:8761/eureka/
-      KEYCLOAK_ISSUER_URI: http://localhost:8180/realms/orders-realm
-      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/orders-realm/protocol/openid-connect/certs
-    depends_on: [config-server, discovery-server, keycloak, customer-command-service, customer-query-service, inventory-command-service, inventory-query-service, order-command-service, order-query-service, analytics-service]
-    ports: ["8080:8080"]
-
-  frontend:
-    build:
-      context: ../frontend
-      dockerfile: Dockerfile
-    depends_on: [api-gateway, keycloak]
-    ports: ["4200:80"]
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: keycloak
 
 volumes:
-  mysql_data:
   axon_data:
-  axon_events:
-  axon_log:
-  kafka_data:
+  mysql_data:
